@@ -4,4 +4,4 @@ the file main.c sends data it gets and has the format control and node name.
 the file get-sensor-data.c gets sensor data and returns it.
 the file communications.c comunacates ather directly to my website or to a wired connecton to another node.
 to se data go to:
-# hsg.dfrv-main.workers.dev
+# https://hsg.dfrv-main.workers.dev
