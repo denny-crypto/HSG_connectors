@@ -1,0 +1,216 @@
+
+#include <windows.h>
+#include <stdio.h>
+#include <string.h>
+#include <stdlib.h>
+#include <iphlpapi.h>
+
+#include "sensors.h"
+
+#define DISK_DRIVE "C:\\"
+
+static ULONGLONG previous_rx = 0;
+static ULONGLONG previous_tx = 0;
+static ULONGLONG previous_network_time = 0;
+static int network_initialized = 0;
+
+/* Convert FILETIME to a 64-bit number */
+static ULONGLONG filetime_value(FILETIME ft)
+{
+    ULARGE_INTEGER value;
+    value.LowPart = ft.dwLowDateTime;
+    value.HighPart = ft.dwHighDateTime;
+    return value.QuadPart;
+}
+
+/* Measure CPU usage */
+static double get_cpu_usage(void)
+{
+    FILETIME idle1, kernel1, user1;
+    FILETIME idle2, kernel2, user2;
+
+    if (!GetSystemTimes(&idle1, &kernel1, &user1))
+        return -1;
+
+    Sleep(500);
+
+    if (!GetSystemTimes(&idle2, &kernel2, &user2))
+        return -1;
+
+    ULONGLONG idle =
+        filetime_value(idle2) - filetime_value(idle1);
+
+    ULONGLONG kernel =
+        filetime_value(kernel2) - filetime_value(kernel1);
+
+    ULONGLONG user =
+        filetime_value(user2) - filetime_value(user1);
+
+    ULONGLONG total = kernel + user;
+
+    if (total == 0)
+        return 0;
+
+    return 100.0 * (double)(total - idle) / (double)total;
+}
+
+/* Get total network bytes */
+static int get_network_bytes(ULONGLONG *rx, ULONGLONG *tx)
+{
+    DWORD size = 0;
+
+    DWORD result = GetIfTable(NULL, &size, FALSE);
+
+    if (result != ERROR_INSUFFICIENT_BUFFER)
+        return 0;
+
+    MIB_IFTABLE *table = (MIB_IFTABLE *)malloc(size);
+
+    if (!table)
+        return 0;
+
+    result = GetIfTable(table, &size, FALSE);
+
+    if (result != NO_ERROR)
+    {
+        free(table);
+        return 0;
+    }
+
+    ULONGLONG received = 0;
+    ULONGLONG sent = 0;
+
+    for (DWORD i = 0; i < table->dwNumEntries; i++)
+    {
+        MIB_IFROW row = table->table[i];
+
+        /* Ignore loopback interfaces */
+        if (row.dwType == MIB_IF_TYPE_LOOPBACK)
+            continue;
+
+        received += row.dwInOctets;
+        sent += row.dwOutOctets;
+    }
+
+    free(table);
+
+    *rx = received;
+    *tx = sent;
+
+    return 1;
+}
+
+/* Main HSG sensor function */
+int get_sensor_data(HSG_Reading readings[], int max_readings)
+{
+    if (readings == NULL || max_readings < 1)
+        return -1;
+
+    int count = 0;
+
+    #define ADD_READING(label, value) \
+        do { \
+            if (count < max_readings) { \
+                snprintf(readings[count].name, \
+                    sizeof(readings[count].name), "%s", label); \
+                readings[count].data = (double)(value); \
+                count++; \
+            } \
+        } while (0)
+
+    /* CPU */
+    double cpu = get_cpu_usage();
+
+    if (cpu >= 0)
+        ADD_READING("cpu_percent", cpu);
+
+    /* RAM */
+    MEMORYSTATUSEX memory;
+    memory.dwLength = sizeof(memory);
+
+    if (GlobalMemoryStatusEx(&memory))
+    {
+        ADD_READING("ram_used_percent", memory.dwMemoryLoad);
+
+        double available =
+            (double)memory.ullAvailPhys / (1024.0 * 1024.0 * 1024.0);
+
+        ADD_READING("ram_available_gb", available);
+    }
+
+    /* Disk C: */
+    ULARGE_INTEGER free_bytes;
+    ULARGE_INTEGER total_bytes;
+    ULARGE_INTEGER total_free_bytes;
+
+    if (GetDiskFreeSpaceExA(
+        DISK_DRIVE,
+        &free_bytes,
+        &total_bytes,
+        &total_free_bytes))
+    {
+        double total_gb =
+            (double)total_bytes.QuadPart / (1024.0 * 1024.0 * 1024.0);
+
+        double free_gb =
+            (double)free_bytes.QuadPart / (1024.0 * 1024.0 * 1024.0);
+
+        double used_percent = 0;
+
+        if (total_bytes.QuadPart > 0)
+        {
+            used_percent =
+                100.0 * (1.0 -
+                (double)free_bytes.QuadPart /
+                (double)total_bytes.QuadPart);
+        }
+
+        ADD_READING("disk_used_percent", used_percent);
+        ADD_READING("disk_free_gb", free_gb);
+        ADD_READING("disk_total_gb", total_gb);
+    }
+
+    /* Network */
+    ULONGLONG rx = 0;
+    ULONGLONG tx = 0;
+    ULONGLONG now = GetTickCount64();
+
+    if (get_network_bytes(&rx, &tx))
+    {
+        double rx_speed = 0;
+        double tx_speed = 0;
+
+        if (network_initialized)
+        {
+            double seconds =
+                (double)(now - previous_network_time) / 1000.0;
+
+            if (seconds > 0)
+            {
+                rx_speed =
+                    (double)(rx - previous_rx) / seconds;
+
+                tx_speed =
+                    (double)(tx - previous_tx) / seconds;
+            }
+        }
+
+        previous_rx = rx;
+        previous_tx = tx;
+        previous_network_time = now;
+        network_initialized = 1;
+
+        ADD_READING("network_rx_Bps", rx_speed);
+        ADD_READING("network_tx_Bps", tx_speed);
+    }
+
+    /* Computer uptime */
+    double uptime_hours =
+        (double)GetTickCount64() / 3600000.0;
+
+    ADD_READING("uptime_hours", uptime_hours);
+
+    #undef ADD_READING
+
+    return count;
+}
