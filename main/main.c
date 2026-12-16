@@ -1,12 +1,13 @@
-#include "hsg.h"
 #include "pico/stdlib.h"
+#include "hsg.h"
+#include <stdio.h>
+
+void hsg_gateway_run(void);
 
 int main(void)
 {
     stdio_init_all();
-    hsg_i2c_node_init();
-    while (true) {
-        hsg_i2c_node_poll();
-        sleep_ms(2);
-    }
+    printf("HSG Pico W gateway starting...\n");
+    hsg_gateway_run();
+    while (true) sleep_ms(1000);
 }
