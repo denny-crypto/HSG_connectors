@@ -1,87 +1,35 @@
-#include <windows.h>
+#include "hsg.h"
 #include <stdio.h>
 #include <string.h>
-#include "sensors.h"
-#include "communication.h"
+#include <unistd.h>
 
-#define NODE_ID "HSG-001"
-#define MAX_READINGS 20
+#ifndef HSG_NODE_ID
+#define HSG_NODE_ID "HSG-001"
+#endif
 
 int main(void)
 {
-    HSG_Reading readings[MAX_READINGS];
-    char json[2048];
+    HSG_Reading readings[HSG_MAX_READINGS];
+    char json[HSG_JSON_CAPACITY];
 
-    printf("================================\n");
-    printf("       HSG SENSOR NODE\n");
-    printf("================================\n");
-
-    printf("Node ID: %s\n", NODE_ID);
-
-    while (1)
-    {
-        int count = get_sensor_data(readings, MAX_READINGS);
-
-        if (count < 0 || count > MAX_READINGS)
-        {
-            printf("Sensor reading failed!\n");
-            return 1;
+    for (;;) {
+        int count = get_sensor_data(readings, HSG_MAX_READINGS);
+        if (count < 0) {
+            fprintf(stderr, "Could not read sensors.\n");
+        } else if (hsg_build_json(HSG_NODE_ID, readings, count,
+                                  json, sizeof(json)) < 0) {
+            fprintf(stderr, "Could not build JSON.\n");
+        } else {
+            printf("Sending: %s\n", json);
+            if (!send_data(json))
+                fprintf(stderr, "HSG upload failed.\n");
         }
 
-        int position = snprintf(
-            json,
-            sizeof(json),
-            "{\"node\":\"%s\",\"readings\":{",
-            NODE_ID
-        );
-
-        for (int i = 0; i < count; i++)
-        {
-            int written = snprintf(
-                json + position,
-                sizeof(json) - position,
-                "%s\"%s\":%.2f",
-                i == 0 ? "" : ",",
-                readings[i].name,
-                readings[i].data
-            );
-
-            if (written < 0 || written >= (int)(sizeof(json) - position))
-            {
-                printf("JSON buffer too small!\n");
-                return 1;
-            }
-
-            position += written;
-        }
-
-        if (position + 3 >= (int)sizeof(json))
-        {
-            printf("JSON buffer too small!\n");
-            return 1;
-        }
-
-        snprintf(json + position, sizeof(json) - position, "}}");
-
-        printf("\nSending sensor data:\n%s\n", json);
-
-        if (send_data(json))
-        {
-            printf("Data sent successfully!\n");
-        }
-        else
-        {
-            printf("Failed to send data!\n");
-        }
-
-        printf("\nWaiting 10 seconds...\n");
-
-        #ifdef _WIN32
-            Sleep(10000);
-        #else
-            sleep(10);
-        #endif
+#ifdef _WIN32
+        Sleep(10000);
+#else
+        sleep(10);
+#endif
     }
-
     return 0;
 }
